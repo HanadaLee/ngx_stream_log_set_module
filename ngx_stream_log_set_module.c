@@ -15,6 +15,7 @@
 
 typedef struct {
     ngx_int_t                    index;
+    ngx_uint_t                   slot;
     ngx_stream_complex_value_t   value;
     ngx_stream_set_variable_pt   set_handler;
 #if (NGX_EXPR)
@@ -28,6 +29,7 @@ typedef struct {
 
 typedef struct {
     ngx_array_t                 *vars;
+    ngx_uint_t                   slots;
 } ngx_stream_log_set_srv_conf_t;
 
 
@@ -93,13 +95,12 @@ static ngx_int_t
 ngx_stream_log_set_handler(ngx_stream_session_t *s)
 {
     ngx_str_t                            val;
-    ngx_int_t                           *set;
-    ngx_uint_t                           i, nset;
     ngx_stream_variable_t               *v;
     ngx_stream_variable_value_t         *vv;
     ngx_stream_log_set_srv_conf_t       *lscf;
     ngx_stream_log_set_variable_t       *lv, *last;
     ngx_stream_core_main_conf_t         *cmcf;
+    u_char                              *selected, local[32];
 
     ngx_log_debug0(NGX_LOG_DEBUG_STREAM, s->connection->log, 0,
                    "log var set handler");
@@ -115,23 +116,20 @@ ngx_stream_log_set_handler(ngx_stream_session_t *s)
 
     lv = lscf->vars->elts;
     last = lv + lscf->vars->nelts;
-    nset = 0;
 
-    set = ngx_pnalloc(s->connection->pool,
-                      lscf->vars->nelts * sizeof(ngx_int_t));
-    if (set == NULL) {
-        return NGX_ERROR;
+    selected = local;
+    if (lscf->slots <= sizeof(local)) {
+        ngx_memzero(local, lscf->slots);
+
+    } else {
+        selected = ngx_pcalloc(s->connection->pool, lscf->slots);
+        if (selected == NULL) {
+            return NGX_ERROR;
+        }
     }
 
     while (lv < last) {
-
-        for (i = 0; i < nset; i++) {
-            if (set[i] == lv->index) {
-                break;
-            }
-        }
-
-        if (i != nset) {
+        if (lv->slot != NGX_CONF_UNSET_UINT && selected[lv->slot]) {
             lv++;
             continue;
         }
@@ -190,12 +188,37 @@ ngx_stream_log_set_handler(ngx_stream_session_t *s)
             lv->set_handler(s, vv, v[lv->index].data);
         }
 
-        set[nset++] = lv->index;
+        if (lv->slot != NGX_CONF_UNSET_UINT) {
+            selected[lv->slot] = 1;
+        }
 
         lv++;
     }
 
     return NGX_OK;
+}
+
+
+static void
+ngx_stream_log_set_index(ngx_stream_log_set_srv_conf_t *conf,
+    ngx_stream_log_set_variable_t *var)
+{
+    ngx_stream_log_set_variable_t  *v;
+
+    var->slot = NGX_CONF_UNSET_UINT;
+
+    for (v = conf->vars->elts; v < var; v++) {
+        if (v->index != var->index) {
+            continue;
+        }
+
+        if (v->slot == NGX_CONF_UNSET_UINT) {
+            v->slot = conf->slots++;
+        }
+
+        var->slot = v->slot;
+        return;
+    }
 }
 
 
@@ -256,6 +279,7 @@ ngx_stream_log_set(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     }
 
     lv->set_handler = v->set_handler;
+    ngx_stream_log_set_index(lscf, lv);
 
     ngx_memzero(&ccv, sizeof(ngx_stream_compile_complex_value_t));
 
@@ -353,6 +377,7 @@ ngx_stream_log_set_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
 
     if (conf->vars == NGX_CONF_UNSET_PTR) {
         conf->vars = (prev->vars == NGX_CONF_UNSET_PTR) ? NULL : prev->vars;
+        conf->slots = prev->slots;
         return NGX_CONF_OK;
     }
 
@@ -392,6 +417,7 @@ ngx_stream_log_set_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
             }
 
             *nvar = pvars[i];
+            ngx_stream_log_set_index(conf, nvar);
         }
     }
 
