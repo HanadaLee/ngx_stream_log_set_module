@@ -33,6 +33,8 @@ typedef struct {
 } ngx_stream_log_set_srv_conf_t;
 
 
+static void ngx_stream_log_set_index(ngx_stream_log_set_srv_conf_t *conf,
+    ngx_stream_log_set_variable_t *var);
 static ngx_int_t ngx_stream_log_set_handler(ngx_stream_session_t *s);
 static char *ngx_stream_log_set(ngx_conf_t *cf, ngx_command_t *cmd,
     void *conf);
@@ -94,13 +96,13 @@ ngx_module_t  ngx_stream_log_set_module = {
 static ngx_int_t
 ngx_stream_log_set_handler(ngx_stream_session_t *s)
 {
-    ngx_str_t                            val;
-    ngx_stream_variable_t               *v;
-    ngx_stream_variable_value_t         *vv;
-    ngx_stream_log_set_srv_conf_t       *lscf;
-    ngx_stream_log_set_variable_t       *lv, *last;
-    ngx_stream_core_main_conf_t         *cmcf;
-    u_char                              *selected, local[32];
+    u_char                         *selected, local[32];
+    ngx_str_t                       val;
+    ngx_stream_variable_t          *v;
+    ngx_stream_variable_value_t    *vv;
+    ngx_stream_core_main_conf_t    *cmcf;
+    ngx_stream_log_set_srv_conf_t  *lscf;
+    ngx_stream_log_set_variable_t  *lv, *last;
 
     ngx_log_debug0(NGX_LOG_DEBUG_STREAM, s->connection->log, 0,
                    "log var set handler");
@@ -135,13 +137,12 @@ ngx_stream_log_set_handler(ngx_stream_session_t *s)
         }
 
 #if (NGX_EXPR)
-        if (ngx_stream_expr_get_result(s, lv->expr_id) != NGX_EXPR_WHEN_HIT)
-        {
+        if (ngx_stream_expr_get_result(s, lv->expr_id) != NGX_EXPR_WHEN_HIT) {
             lv++;
             continue;
         }
 #else
-        if (lv->filter) {
+        if (lv->filter != NULL) {
             if (ngx_stream_complex_value(s, lv->filter, &val)
                 != NGX_OK)
             {
@@ -175,11 +176,12 @@ ngx_stream_log_set_handler(ngx_stream_session_t *s)
         }
 
         vv->valid = 1;
+        vv->no_cacheable = 0;
         vv->not_found = 0;
         vv->data = val.data;
         vv->len = val.len;
 
-        if (lv->set_handler) {
+        if (lv->set_handler != NULL) {
             /*
              * set_handler only available in cmcf->variables_keys, so we store
              * it explicitly
@@ -227,13 +229,13 @@ ngx_stream_log_set(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
 {
     ngx_stream_log_set_srv_conf_t  *lscf = conf;
 
-    ngx_str_t                           *value;
-    ngx_stream_variable_t               *v;
-    ngx_stream_log_set_variable_t       *lv;
+    ngx_str_t                          *value;
 #if !(NGX_EXPR)
-    ngx_str_t                            s;
+    ngx_str_t                           s;
 #endif
-    ngx_stream_compile_complex_value_t   ccv;
+    ngx_stream_variable_t              *v;
+    ngx_stream_log_set_variable_t      *lv;
+    ngx_stream_compile_complex_value_t  ccv;
 
     value = cf->args->elts;
 
@@ -263,7 +265,8 @@ ngx_stream_log_set(ngx_conf_t *cf, ngx_command_t *cmd, void *conf)
     lv->expr_id = ngx_expr_get_associated_when_id(cf);
 #endif
 
-    v = ngx_stream_add_variable(cf, &value[1], NGX_STREAM_VAR_CHANGEABLE);
+    v = ngx_stream_add_variable(cf, &value[1],
+                                NGX_STREAM_VAR_CHANGEABLE|NGX_STREAM_VAR_WEAK);
     if (v == NULL) {
         return NGX_CONF_ERROR;
     }
@@ -352,7 +355,7 @@ ngx_stream_log_set_variable(ngx_stream_session_t *s,
 static void *
 ngx_stream_log_set_create_srv_conf(ngx_conf_t *cf)
 {
-    ngx_stream_log_set_srv_conf_t *conf;
+    ngx_stream_log_set_srv_conf_t  *conf;
 
     conf = ngx_pcalloc(cf->pool, sizeof(ngx_stream_log_set_srv_conf_t));
     if (conf == NULL) {
@@ -371,9 +374,9 @@ ngx_stream_log_set_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
     ngx_stream_log_set_srv_conf_t  *prev = parent;
     ngx_stream_log_set_srv_conf_t  *conf = child;
 
-    ngx_stream_log_set_variable_t  *pvars, *cvars, *nvar;
     ngx_uint_t                      i, j, found;
     ngx_uint_t                      cvars_nelts;
+    ngx_stream_log_set_variable_t  *pvars, *cvars, *nvar;
 
     if (conf->vars == NGX_CONF_UNSET_PTR) {
         conf->vars = (prev->vars == NGX_CONF_UNSET_PTR) ? NULL : prev->vars;
@@ -428,9 +431,9 @@ ngx_stream_log_set_merge_srv_conf(ngx_conf_t *cf, void *parent, void *child)
 static ngx_int_t
 ngx_stream_log_set_init(ngx_conf_t *cf)
 {
+    ngx_array_t                  *arr;
     ngx_stream_handler_pt        *h;
     ngx_stream_core_main_conf_t  *cmcf;
-    ngx_array_t                  *arr;
 
     cmcf = ngx_stream_conf_get_module_main_conf(cf, ngx_stream_core_module);
 
